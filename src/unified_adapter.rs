@@ -67,17 +67,6 @@ impl UnifiedGatewayAdapter {
                     .await;
                 }
             }
-            #[cfg(feature = "feishu")]
-            "feishu" => {
-                if let Some(ref feishu) = self.gw_state.feishu {
-                    openab_gateway::adapters::feishu::handle_reply(
-                        reply,
-                        feishu,
-                        &self.gw_state.event_tx,
-                    )
-                    .await;
-                }
-            }
             #[cfg(feature = "googlechat")]
             "googlechat" => {
                 if let Some(ref gc) = self.gw_state.google_chat {

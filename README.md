@@ -6,7 +6,7 @@ English | [繁體中文](README.zh-TW.md)
 
 ![OpenAB banner](images/banner.jpg)
 
-A lightweight, secure, cloud-native ACP harness that bridges **Discord, Slack**, and any [Agent Client Protocol](https://github.com/anthropics/agent-protocol)-compatible coding CLI (Kiro CLI, Claude Code, Codex, Gemini, OpenCode, MiMo-Code, Kimi Code, Copilot CLI, Grok Build, Devin, Antigravity, Pi, etc.) over stdio JSON-RPC — delivering the next-generation development experience. **Telegram, LINE, Feishu/Lark, Google Chat, and WeCom** are available through gateway adapters, either compiled into the unified binary or deployed as the standalone [Custom Gateway](crates/openab-gateway/).
+A lightweight, secure, cloud-native ACP harness that bridges **Discord, Slack**, and any [Agent Client Protocol](https://github.com/anthropics/agent-protocol)-compatible coding CLI (Kiro CLI, Claude Code, Codex, Gemini, OpenCode, MiMo-Code, Kimi Code, Copilot CLI, Grok Build, Devin, Antigravity, Pi, etc.) over stdio JSON-RPC — delivering the next-generation development experience. **Telegram, LINE, Google Chat, and WeCom** are available through gateway adapters, either compiled into the unified binary or deployed as the standalone [Custom Gateway](crates/openab-gateway/).
 
 🪼 **Join our community!** Come say hi on Discord — we'd love to have you: **[🪼 OpenAB — Official](https://openab.dev/discord)** 🎉
 
@@ -24,17 +24,17 @@ A lightweight, secure, cloud-native ACP harness that bridges **Discord, Slack**,
 │ LINE         │◄webhook/API─►┤        │ or in-process        │ cursor-agent acp        │
 │ User         │              │        │ (unified)            │                         │
 ├──────────────┤              │ ┌──────┴───────────┐          │ opencode acp            │
-│ Feishu/Lark  │◄─WS/webhook─►┼►│ gateway adapters │          │ mimo acp                │
+│ Google Chat  │◄webhook/API─►┼►│ gateway adapters │          │ mimo acp                │
 │ User         │              │ │ standalone or    │          │ kimi acp                │
-│              │              │ │                  │          │ grok agent stdio        │
-├──────────────┤              │ │ embedded unified │          │ devin acp               │
-│ Google Chat  │◄webhook/API─►┤ └──────────────────┘          │ agy acp                 │
-│ User         │              │                               │ pi-acp                  │
-├──────────────┤              │                               │ openab-agent            │
-│ WeCom        │◄webhook/API─►┤                               │ agentcore-acp           │
-│ User         │              │                               │  └─ AWS AgentCore       │
-└──────────────┘              │                               │ custom ACP agent        │
-                              ┘                               └─────────────────────────┘
+├──────────────┤              │ │ embedded unified │          │ grok agent stdio        │
+│ WeCom        │◄webhook/API─►┤ └──────────────────┘          │ devin acp               │
+│ User         │              │                               │ agy acp                 │
+└──────────────┘              │                               │ pi-acp                  │
+                              ┘                               │ openab-agent            │
+                                                              │ agentcore-acp           │
+                                                              │  └─ AWS AgentCore       │
+                                                              │ custom ACP agent        │
+                                                              └─────────────────────────┘
 ```
 
 OpenAB remains a thin broker: platform adapters converge on the same
@@ -42,7 +42,7 @@ dispatcher and session pool, then cross one ACP stdio boundary to the selected
 agent runtime. Gateway adapters can run as a standalone companion or be
 embedded in a unified build without changing that boundary. Platform-edge
 labels distinguish inbound delivery from outbound replies: `webhook/API` for
-webhook platforms and `WS/webhook` for Feishu/Lark.
+webhook platforms.
 
 ## Demo
 
@@ -51,7 +51,7 @@ webhook platforms and `WS/webhook` for Feishu/Lark.
 ## Features
 
 - **Multi-platform** — supports Discord and Slack, run one or both simultaneously
-- **Gateway adapters** — extend to Telegram, LINE, Feishu/Lark, Google Chat, and WeCom through the standalone [gateway](crates/openab-gateway/) or an opt-in unified build
+- **Gateway adapters** — extend to Telegram, LINE, Google Chat, and WeCom through the standalone [gateway](crates/openab-gateway/) or an opt-in unified build
 - **Pluggable agent backend** — swap between Kiro CLI, Claude Code, Codex, Gemini, OpenCode, MiMo-Code, Kimi Code, Copilot CLI, Grok Build, Devin, Antigravity, Pi via config
 - **@mention trigger** — mention the bot in an allowed channel to start a conversation
 - **Thread-based multi-turn** — auto-creates threads; no @mention needed for follow-ups
@@ -113,13 +113,6 @@ See [docs/telegram.md](docs/telegram.md) for the full setup guide. Requires the 
 <summary><strong>LINE</strong> (via Custom Gateway)</summary>
 
 See [docs/line.md](docs/line.md) for the full setup guide. Requires the standalone [Custom Gateway](crates/openab-gateway/) service.
-
-</details>
-
-<details>
-<summary><strong>Feishu/Lark</strong> (via Custom Gateway)</summary>
-
-See [docs/feishu.md](docs/feishu.md) for the full setup guide. Requires the standalone [Custom Gateway](crates/openab-gateway/) service. Supports WebSocket long-connection (default, no public URL needed) and HTTP webhook fallback.
 
 </details>
 

@@ -2,7 +2,6 @@ mod ctl;
 #[cfg(any(
     feature = "telegram",
     feature = "line",
-    feature = "feishu",
     feature = "googlechat",
     feature = "wecom",
     feature = "acp",
@@ -40,9 +39,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing::{error, info, warn};
-
-#[cfg(feature = "feishu")]
-const FEISHU_IDENTITY_RESOLUTION_TIMEOUT_SECS: u64 = 15;
 
 /// Wait for SIGINT (ctrl_c) or, on unix, SIGTERM.
 async fn shutdown_signal() {
@@ -173,7 +169,6 @@ enum GmailNativeAction {
 fn has_unified_platform(cfg: &config::Config) -> bool {
     (cfg!(feature = "telegram") && std::env::var("TELEGRAM_BOT_TOKEN").is_ok())
         || (cfg!(feature = "line") && std::env::var("LINE_CHANNEL_SECRET").is_ok())
-        || (cfg!(feature = "feishu") && std::env::var("FEISHU_APP_ID").is_ok())
         || (cfg!(feature = "wecom")
             && (std::env::var("WECOM_CORP_ID").is_ok() || has_unified_wecom_config(cfg)))
         || (cfg!(feature = "googlechat")
@@ -265,7 +260,7 @@ fn gateway_section_trust(gw: &config::GatewayConfig) -> openab_core::trust::Trus
 /// platform is active but still trust-driven by the deprecated uniform
 /// `GATEWAY_ALLOW_ALL_USERS`/`GATEWAY_ALLOWED_USERS` env — log the Phase 1
 /// deprecation warning (#1356). Shared by the `[wecom]`/`[googlechat]`/
-/// `[feishu]`/`[lineworks]` overrides; same override shape as the bespoke
+/// `[lineworks]` overrides; same override shape as the bespoke
 /// `[telegram]`/`[line]` blocks.
 ///
 /// L2 (channels) stays on the shared gateway values passed in; L3 mirrors the
@@ -477,8 +472,7 @@ async fn main() -> anyhow::Result<()> {
     #[cfg(any(
         feature = "telegram",
         feature = "line",
-        feature = "feishu",
-        feature = "googlechat",
+            feature = "googlechat",
         feature = "wecom",
         feature = "acp",
         feature = "lineworks",
@@ -631,7 +625,6 @@ async fn main() -> anyhow::Result<()> {
         for platform in [
             "telegram",
             "line",
-            "feishu",
             "wecom",
             "googlechat",
             "acp",
@@ -819,15 +812,6 @@ async fn main() -> anyhow::Result<()> {
                 && std::env::var("GOOGLE_CHAT_ENABLED")
                     .map(|v| v == "true" || v == "1")
                     .unwrap_or(false),
-            allow_all_channels,
-            &allowed_channels,
-        );
-        platform_trust_override(
-            &mut reg,
-            "feishu",
-            &cfg.feishu.as_ref().map(|f| f.trust_config()),
-            "FEISHU",
-            cfg!(feature = "feishu") && std::env::var("FEISHU_APP_ID").is_ok(),
             allow_all_channels,
             &allowed_channels,
         );
@@ -1128,16 +1112,10 @@ async fn main() -> anyhow::Result<()> {
     // Spawn embedded webhook server when gateway adapters are compiled in (unified mode).
     // In unified mode, platform webhooks hit this axum server directly → Dispatcher.submit(),
     // bypassing the WebSocket hop of the two-process model.
-    #[cfg(feature = "feishu")]
-    let mut unified_feishu_shutdown: Option<tokio::sync::watch::Sender<bool>> = None;
-    #[cfg(feature = "feishu")]
-    let mut unified_feishu_handle: Option<tokio::task::JoinHandle<()>> = None;
-
     #[cfg(any(
         feature = "telegram",
         feature = "line",
-        feature = "feishu",
-        feature = "googlechat",
+            feature = "googlechat",
         feature = "wecom",
         feature = "acp",
         feature = "lineworks",
@@ -1285,25 +1263,13 @@ async fn main() -> anyhow::Result<()> {
                     webhook_path: r.webhook_path,
                 });
             }
-            // First-class `[feishu]` config overrides env-derived values
-            // (config-authoritative + ${} expansion + FEISHU_* env fallback,
-            // #1377). Applied before warn_unenforceable_l1 so a
-            // config-supplied encrypt_key is not falsely flagged.
-            #[cfg(feature = "feishu")]
-            if let Some(ref fe) = cfg.feishu {
-                gw_state_inner.apply_feishu_config(openab_gateway::GatewayFeishuConfig {
-                    pairs: fe.resolve_pairs(),
-                });
-            }
             let gw_state = Arc::new(gw_state_inner);
 
             // Phase 1 L1 audit (#1356): warn if any active webhook platform has
             // no transport authentication configured. Called after
             // apply_telegram_config so a config-supplied secret is not falsely
-            // flagged as missing. The unified binary mounts the feishu webhook
-            // route unconditionally (see NOTE at the mount below), so feishu
-            // exposure is `true` whenever the adapter is configured.
-            gw_state.warn_unenforceable_l1(true);
+            // flagged as missing.
+            gw_state.warn_unenforceable_l1();
             // Required by #1797 (sunset notice for 0.10.x): do not remove while
             // deprecated adapters remain in the build (tracked in #1790).
             gw_state.warn_deprecated_adapters();
@@ -1332,69 +1298,6 @@ async fn main() -> anyhow::Result<()> {
                     &gw_state.line_webhook_path,
                     axum::routing::post(openab_gateway::adapters::line::webhook),
                 );
-            }
-
-            #[cfg(feature = "feishu")]
-            if gw_state.feishu.is_some() {
-                // NOTE (#1356 L1 audit): unlike the standalone gateway (which
-                // mounts this route only in Webhook connection mode), the
-                // unified binary mounts it unconditionally. In WebSocket mode,
-                // the client is also started below. Deployments relying on
-                // Feishu-side webhook delivery while FEISHU_CONNECTION_MODE is
-                // unset (default: websocket) work because this route remains
-                // mounted, so gating it is a behavior change that needs its
-                // own deprecation path — tracked on #1356, not changed here.
-                let path = gw_state
-                    .feishu
-                    .as_ref()
-                    .map(|f| f.config.webhook_path.clone())
-                    .unwrap_or_else(|| "/webhook/feishu".into());
-                info!(path = %path, "unified: feishu adapter enabled");
-                app = app.route(
-                    &path,
-                    axum::routing::post(openab_gateway::adapters::feishu::webhook),
-                );
-            }
-
-            // Feishu bot identity + WebSocket long-connection (unified mode).
-            // This mirrors the standalone gateway: the default websocket mode
-            // otherwise mounts only the webhook route and receives no events.
-            #[cfg(feature = "feishu")]
-            if let Some(ref f) = gw_state.feishu {
-                use openab_gateway::adapters::feishu;
-                match tokio::time::timeout(
-                    std::time::Duration::from_secs(FEISHU_IDENTITY_RESOLUTION_TIMEOUT_SECS),
-                    f.resolve_bot_identity(),
-                )
-                .await
-                {
-                    Ok(()) => {}
-                    Err(_) => warn!(
-                        "unified: feishu bot identity resolution timed out; continuing without bot identity"
-                    ),
-                }
-                if f.config.streaming_mode != feishu::StreamingMode::Post {
-                    let idle_ms = f.config.card_idle_finalize_ms;
-                    tokio::spawn(feishu::run_idle_reaper(
-                        f.stream_sessions.clone(),
-                        f.token_cache.clone(),
-                        f.client.clone(),
-                        f.config.api_base(),
-                        idle_ms,
-                    ));
-                    info!(idle_ms, "unified: feishu card-streaming idle reaper started");
-                }
-                if f.config.connection_mode == feishu::ConnectionMode::Websocket {
-                    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-                    match feishu::start_websocket(f, event_tx.clone(), shutdown_rx).await {
-                        Ok(handle) => {
-                            info!("unified: feishu websocket task spawned");
-                            unified_feishu_shutdown = Some(shutdown_tx);
-                            unified_feishu_handle = Some(handle);
-                        }
-                        Err(e) => error!(err = %e, "unified: feishu websocket startup failed"),
-                    }
-                }
             }
 
             #[cfg(feature = "wecom")]
@@ -1750,15 +1653,6 @@ async fn main() -> anyhow::Result<()> {
         let _ = std::fs::remove_file(ctl::socket_path());
     }
     let _ = shutdown_tx.send(true);
-    #[cfg(feature = "feishu")]
-    {
-        if let Some(feishu_shutdown_tx) = unified_feishu_shutdown.take() {
-            let _ = feishu_shutdown_tx.send(true);
-        }
-        if let Some(feishu_handle) = unified_feishu_handle.take() {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), feishu_handle).await;
-        }
-    }
     if let Some(handle) = slack_handle {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
     }
@@ -1898,7 +1792,6 @@ mod tests {
         fn clear_all() {
             std::env::remove_var("TELEGRAM_BOT_TOKEN");
             std::env::remove_var("LINE_CHANNEL_SECRET");
-            std::env::remove_var("FEISHU_APP_ID");
             std::env::remove_var("WECOM_CORP_ID");
             std::env::remove_var("GOOGLE_CHAT_ENABLED");
         }
