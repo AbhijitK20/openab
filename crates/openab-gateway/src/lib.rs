@@ -67,8 +67,6 @@ pub struct AppState {
     /// Webhook mount path for Google Chat (env: `GOOGLE_CHAT_WEBHOOK_PATH`;
     /// config-first via `apply_googlechat_config`, default `/webhook/googlechat`).
     pub googlechat_webhook_path: String,
-    #[cfg(feature = "wecom")]
-    pub wecom: Option<adapters::wecom::WecomAdapter>,
     #[cfg(feature = "acp")]
     pub acp: Option<adapters::acp_server::AcpConfig>,
     #[cfg(feature = "acp")]
@@ -117,8 +115,6 @@ impl AppState {
             #[cfg(feature = "googlechat")]
             google_chat: None,
             googlechat_webhook_path: "/webhook/googlechat".into(),
-            #[cfg(feature = "wecom")]
-            wecom: None,
             #[cfg(feature = "acp")]
             acp: None,
             #[cfg(feature = "acp")]
@@ -185,11 +181,6 @@ impl AppState {
         let googlechat_webhook_path = std::env::var("GOOGLE_CHAT_WEBHOOK_PATH")
             .unwrap_or_else(|_| "/webhook/googlechat".into());
 
-        // WeCom
-        #[cfg(feature = "wecom")]
-        let wecom = adapters::wecom::WecomConfig::from_env()
-            .map(adapters::wecom::WecomAdapter::new);
-
         // ACP Server
         #[cfg(feature = "acp")]
         let acp = adapters::acp_server::AcpConfig::from_env();
@@ -223,8 +214,6 @@ impl AppState {
             #[cfg(feature = "googlechat")]
             google_chat,
             googlechat_webhook_path,
-            #[cfg(feature = "wecom")]
-            wecom,
             #[cfg(feature = "acp")]
             acp,
             #[cfg(feature = "acp")]
@@ -261,10 +250,7 @@ impl AppState {
     ///
     /// Call this once at startup **after** all config overrides are applied
     /// (e.g. after `apply_telegram_config`), so a config-supplied secret is not
-    /// falsely reported as missing. WeCom is intentionally
-    /// omitted: their adapters treat the L1 secret as a construction
-    /// precondition (`from_env` returns `None` without it) and verify every
-    /// request, so they cannot be active-but-unconfigured.
+    /// falsely reported as missing.
     #[cfg_attr(not(feature = "feishu"), allow(unused_variables))]
     pub fn warn_unenforceable_l1(&self, feishu_webhook_route_mounted: bool) {
         use tracing::warn;
@@ -357,10 +343,6 @@ impl AppState {
         if self.google_chat.is_some() {
             enabled.push("googlechat");
         }
-        #[cfg(feature = "wecom")]
-        if self.wecom.is_some() {
-            enabled.push("wecom");
-        }
         #[cfg(feature = "feishu")]
         if self.feishu.is_some() {
             enabled.push("feishu");
@@ -414,8 +396,7 @@ impl AppState {
     /// Apply resolved `[lineworks]` config values, rebuilding the adapter
     /// through the same `from_reader` validation as env-only construction —
     /// an incomplete section resolves to no adapter, matching env-only
-    /// semantics. Same crate-boundary pattern as
-    /// [`AppState::apply_wecom_config`].
+    /// semantics.
     #[cfg(feature = "lineworks")]
     pub fn apply_lineworks_config(&mut self, cfg: GatewayLineWorksConfig) {
         self.lineworks = adapters::lineworks::LineWorksConfig::from_reader(|k| match k {
@@ -434,29 +415,6 @@ impl AppState {
             _ => None,
         })
         .map(|config| Arc::new(adapters::lineworks::LineWorksAdapter::new(config)));
-    }
-
-    /// Apply resolved `[wecom]` config values (#1378), rebuilding the WeCom
-    /// adapter from them. Reuses the adapter's `from_reader` construction so
-    /// the exact same validation applies (all five credentials mandatory,
-    /// numeric agent_id, 43-char AES key) — an incomplete section resolves to
-    /// no adapter, matching env-only semantics.
-    #[cfg(feature = "wecom")]
-    pub fn apply_wecom_config(&mut self, cfg: GatewayWecomConfig) {
-        let streaming = if cfg.streaming_enabled { "true" } else { "false" }.to_string();
-        let debounce = cfg.debounce_secs.to_string();
-        self.wecom = adapters::wecom::WecomConfig::from_reader(|k| match k {
-            "WECOM_CORP_ID" => cfg.corp_id.clone(),
-            "WECOM_SECRET" => cfg.secret.clone(),
-            "WECOM_TOKEN" => cfg.token.clone(),
-            "WECOM_ENCODING_AES_KEY" => cfg.encoding_aes_key.clone(),
-            "WECOM_AGENT_ID" => cfg.agent_id.clone(),
-            "WECOM_WEBHOOK_PATH" => Some(cfg.webhook_path.clone()),
-            "WECOM_STREAMING_ENABLED" => Some(streaming.clone()),
-            "WECOM_DEBOUNCE_SECS" => Some(debounce.clone()),
-            _ => None,
-        })
-        .map(adapters::wecom::WecomAdapter::new);
     }
 
     /// Apply resolved `[googlechat]` config values (#1379), rebuilding the
@@ -531,21 +489,6 @@ pub struct GatewayLineWorksConfig {
     pub bot_name: Option<String>,
     pub rich_messages: bool,
     pub ack_message: Option<String>,
-}
-
-/// Parameter object for passing resolved WeCom config across the crate
-/// boundary without introducing a dependency on `openab-core` (#1378).
-/// Fields are the fully resolved (config → env → default) values.
-#[derive(Debug, Clone)]
-pub struct GatewayWecomConfig {
-    pub corp_id: Option<String>,
-    pub secret: Option<String>,
-    pub token: Option<String>,
-    pub encoding_aes_key: Option<String>,
-    pub agent_id: Option<String>,
-    pub webhook_path: String,
-    pub streaming_enabled: bool,
-    pub debounce_secs: u64,
 }
 
 /// Parameter object for passing resolved Google Chat config across the crate
@@ -735,25 +678,6 @@ pub async fn serve(config: ServeConfig) -> anyhow::Result<()> {
     #[cfg(not(feature = "googlechat"))]
     let googlechat_webhook_path = "/webhook/googlechat".to_string();
 
-    // WeCom adapter
-    #[cfg(feature = "wecom")]
-    let wecom = adapters::wecom::WecomConfig::from_env().map(|config| {
-        let path = config.webhook_path.clone();
-        info!(path = %path, "wecom adapter enabled");
-        adapters::wecom::WecomAdapter::new(config)
-    });
-    #[cfg(feature = "wecom")]
-    if let Some(ref w) = wecom {
-        app = app
-            .route(
-                &w.config.webhook_path,
-                axum::routing::get(adapters::wecom::verify),
-            )
-            .route(&w.config.webhook_path, post(adapters::wecom::webhook));
-    }
-    #[cfg(not(feature = "wecom"))]
-    let wecom: Option<()> = None;
-
     // ACP server — extract once so the config and its reply registry share a
     // single from_env() result (a registry is only created when ACP is enabled).
     #[cfg(feature = "acp")]
@@ -800,8 +724,6 @@ pub async fn serve(config: ServeConfig) -> anyhow::Result<()> {
         #[cfg(feature = "googlechat")]
         google_chat,
         googlechat_webhook_path,
-        #[cfg(feature = "wecom")]
-        wecom,
         #[cfg(feature = "acp")]
         acp,
         #[cfg(feature = "acp")]
@@ -1020,14 +942,6 @@ async fn handle_oab_connection(state: Arc<AppState>, socket: axum::extract::ws::
                                     state_for_recv.clone(),
                                     reply.clone(),
                                 ));
-                            }
-                            #[cfg(feature = "wecom")]
-                            "wecom" => {
-                                if let Some(ref wecom) = state_for_recv.wecom {
-                                    wecom.handle_reply(&reply, &state_for_recv.event_tx).await;
-                                } else {
-                                    warn!("reply for wecom but adapter not configured");
-                                }
                             }
                             #[cfg(feature = "acp")]
                             "acp" => {
@@ -1464,34 +1378,6 @@ mod deprecation_warning_tests {
         });
     }
 
-    #[cfg(feature = "wecom")]
-    fn enable_wecom(s: &mut AppState) {
-        s.apply_wecom_config(super::GatewayWecomConfig {
-            corp_id: Some("corp".into()),
-            secret: Some("sec".into()),
-            token: Some("tok".into()),
-            encoding_aes_key: Some("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG".into()),
-            agent_id: Some("1000002".into()),
-            webhook_path: "/webhook/wecom".into(),
-            streaming_enabled: false,
-            debounce_secs: 3,
-        });
-    }
-
-    #[cfg(feature = "wecom")]
-    fn disable_wecom(s: &mut AppState) {
-        s.apply_wecom_config(super::GatewayWecomConfig {
-            corp_id: None,
-            secret: None,
-            token: None,
-            encoding_aes_key: None,
-            agent_id: None,
-            webhook_path: "/webhook/wecom".into(),
-            streaming_enabled: false,
-            debounce_secs: 3,
-        });
-    }
-
     #[cfg(feature = "feishu")]
     fn enable_feishu(s: &mut AppState) {
         let mut pairs = std::collections::HashMap::new();
@@ -1520,7 +1406,7 @@ mod deprecation_warning_tests {
 
     #[test]
     fn warning_message_matches_1797_spec() {
-        for adapter in ["googlechat", "wecom", "feishu"] {
+        for adapter in ["googlechat", "feishu"] {
             assert_eq!(
                 AppState::deprecated_adapter_warning(adapter),
                 expected_deprecation_warning(adapter),
@@ -1539,16 +1425,6 @@ mod deprecation_warning_tests {
         assert_exact_deprecation_warnings(&events, &["googlechat"]);
     }
 
-    #[cfg(feature = "wecom")]
-    #[test]
-    fn wecom_emits_deprecation_warning_only_when_enabled() {
-        let mut s = state();
-        enable_wecom(&mut s);
-        assert_eq!(s.deprecated_adapters_enabled(), vec!["wecom"]);
-        let events = capture_deprecation_warnings(&s);
-        assert_exact_deprecation_warnings(&events, &["wecom"]);
-    }
-
     #[cfg(feature = "feishu")]
     #[test]
     fn feishu_emits_deprecation_warning_only_when_enabled() {
@@ -1561,7 +1437,6 @@ mod deprecation_warning_tests {
 
     #[cfg(any(
         feature = "googlechat",
-        feature = "wecom",
         feature = "feishu"
     ))]
     #[test]
@@ -1571,11 +1446,6 @@ mod deprecation_warning_tests {
         {
             enable_googlechat(&mut s);
             disable_googlechat(&mut s);
-        }
-        #[cfg(feature = "wecom")]
-        {
-            enable_wecom(&mut s);
-            disable_wecom(&mut s);
         }
         #[cfg(feature = "feishu")]
         {
@@ -1596,21 +1466,19 @@ mod deprecation_warning_tests {
 
     #[cfg(all(
         feature = "googlechat",
-        feature = "wecom",
         feature = "feishu"
     ))]
     #[test]
     fn multiple_enabled_adapters_each_emit_warning() {
         let mut s = state();
         enable_googlechat(&mut s);
-        enable_wecom(&mut s);
         enable_feishu(&mut s);
         assert_eq!(
             s.deprecated_adapters_enabled(),
-            vec!["googlechat", "wecom", "feishu"]
+            vec!["googlechat", "feishu"]
         );
         let events = capture_deprecation_warnings(&s);
-        assert_exact_deprecation_warnings(&events, &["googlechat", "wecom", "feishu"]);
+        assert_exact_deprecation_warnings(&events, &["googlechat", "feishu"]);
     }
 }
 
